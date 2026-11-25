@@ -15,7 +15,8 @@
 // played last.
 // Power-on (the kernel always brings the menu back then): the boot animation first
 // (bootanim.h, made from art/boot by export_c.py: PH↗26 logo, Platanus banana, "PLATABOY
-// 26"), ~1.5 s, any button skips it; then it dissolves into the card of the last game.
+// 26"), ~1.5 s, then the BipBop.cl takeover (hack(): a glitch, a terminal typing, the
+// BipBop penguin), ~4.5 s; A or B skips it all; then it dissolves into the card of the last game.
 // Coming back from a game (UP + DOWN) goes straight to the card.
 // Settings, the last card (A opens it): battery voltage, an estimate of the charge and
 // the play time left, and the OLED contrast (Left/Right, 8 levels; A or B closes). The
@@ -49,6 +50,7 @@
 #else
 #include "bootanim.h"              // the PH26 edition: PH-arrow-26 (art/boot/anim.py)
 #endif
+#include "bootanim_bipbop.h"         // the BipBop.cl takeover after it (art/boot/bipbop.py)
 
 #define STEP   8                        // columns per animation frame
 
@@ -346,10 +348,7 @@ static uint8_t anim_key(void) {
   return 0;
 }
 
-static uint8_t boot_anim(void) {
-  uint32_t t = STK->CNT;
-  for(uint8_t f = 0; f < BA_FRAMES; f++) {
-    const int8_t *a = BA_TABLE[f];
+static void draw_logo(const int8_t *a) {   // one frame of the logo animation into fb
     for(uint16_t i = 0; i < sizeof(fb); i++) fb[i] = 0;
 #ifdef EDITION_PLATANUS
     BLIT(BA_S0, 0, a[0], 255); BLIT(BA_S1, 0, a[1], 255); BLIT(BA_S2, 0, a[2], 255);   // strokes
@@ -370,12 +369,117 @@ static uint8_t boot_anim(void) {
     if(a[6]) for(uint8_t x = (uint8_t)a[6]; x < a[6] + 5 && x < 128; x++)
       fb[x * 8 + BA_CAP_Y / 8] |= 0x7F << (BA_CAP_Y & 7); // cursor block, 5 x 7
 #endif
+}
+
+// ---- the BipBop.cl takeover (bootanim_bipbop.h) --------------------------------------
+// After the logo, the boot looks hijacked: the logo breaks up, a terminal breaks in and
+// types its way into the console, the screen crashes, and the BipBop penguin glitches in
+// with "bipbop.cl" under it.
+static uint16_t hrng = 0xB1B0;
+static uint8_t hrand(void) {                         // xorshift16
+  hrng ^= hrng << 7; hrng ^= hrng >> 9; hrng ^= hrng << 8;
+  return (uint8_t)hrng;
+}
+
+// n glitches on fb: a page torn sideways (rotated by up to 16 columns), a band of
+// columns inverted, or a band of noise
+static void glitch(uint8_t n) {
+  while(n--) {
+    uint8_t r = hrand(), p = r & 7, x = hrand() & 127, w = 4 + (hrand() & 31);
+    if(r < 128) {
+      for(uint8_t s = 1 + (hrand() & 15); s; s--) {
+        if(r & 8) {
+          uint8_t v = fb[p];
+          for(uint8_t c = 0; c < 127; c++) fb[c * 8 + p] = fb[(c + 1) * 8 + p];
+          fb[127 * 8 + p] = v;
+        } else {
+          uint8_t v = fb[127 * 8 + p];
+          for(uint8_t c = 127; c; c--) fb[c * 8 + p] = fb[(c - 1) * 8 + p];
+          fb[p] = v;
+        }
+      }
+    }
+    else if(r < 192) for(; w-- && x < 128; x++) fb[x * 8 + p] ^= 0xFF;
+    else             for(; w-- && x < 128; x++) fb[x * 8 + p] = hrand() & hrand();
+  }
+}
+
+static const char HACK_LOG[] =                       // 21 characters a line at most
+  "$ ssh root@plataboy\n"
+  "connected.\n"
+  "> dump flash 0x3C40\n"
+  "e3 1c 40 3c 00 b4 97 0\n"
+  "> patch bootanim\n"
+  "> inject payload\n"
+  "[##########] 100%\n"
+  "> pwned by bipbop.cl\n";
+
+static uint8_t hack(void) {
+  uint32_t t = STK->CNT;
+  for(uint8_t f = 0; f < 10; f++) {                  // 1. the logo breaks up
+    draw_logo(BA_TABLE[BA_FRAMES - 1]);
+    glitch(f + (f >> 1));
+    if(f & 1) JOY_sound(40 + (hrand() & 127), 4);    // static
+    show();
+    if(anim_key()) return 1;
+    frame_wait(&t, 40);
+  }
+  for(uint16_t i = 0; i < sizeof(fb); i++) fb[i] = 0;
+  uint8_t cx = 0, cy = 0, pause = 4;                 // 2. the terminal, typed out
+  const char *s = HACK_LOG;
+  for(uint8_t f = 0; *s || pause; f++) {
+    text(cx * 6, cy, " ", 0);                        // the cursor off
+    if(pause) pause--;
+    else for(uint8_t n = *s == '#' ? 1 : 4; n && *s; n--) {
+      char c = *s++;
+      if(c == '\n') {
+        cx = 0; pause = 2;
+        if(cy < 7) cy++;
+        else for(uint8_t x = 0; x < 128; x++) {      // scroll up a line
+          for(uint8_t p = 0; p < 7; p++) fb[x * 8 + p] = fb[x * 8 + p + 1];
+          fb[x * 8 + 7] = 0;
+        }
+        break;
+      }
+      char b[2] = { c, 0 };
+      text(cx++ * 6, cy, b, 0);
+    }
+    if(f & 2) text(cx * 6, cy, " ", 1);              // the cursor, blinking
+    show();
+    if(anim_key()) return 1;
+    frame_wait(&t, 30);
+  }
+  for(uint8_t f = 0; f < 6; f++) {                   // 3. the screen crashes
+    glitch(4 + f * 3);
+    JOY_sound(20 + (hrand() & 63), 6);
+    show();
+    if(anim_key()) return 1;
+    frame_wait(&t, 30);
+  }
+  for(uint8_t f = 0; f < 40; f++) {                  // 4. the penguin glitches in, ~1.6 s
+    for(uint16_t i = 0; i < sizeof(fb); i++) fb[i] = 0;
+    BLIT(BB_PENG, 0, 0, 255);
+    uint8_t x = text(64 - (sizeof BB_CAP - 1) * 3, BB_CAP_PAGE, BB_CAP, 0);
+    if(f < 12) glitch(12 - f);                       // settling down
+    if(f == 1 || f == 3) for(uint16_t i = 0; i < sizeof(fb); i++) fb[i] = ~fb[i];
+    if(f >= 12 && (f & 4)) text(x, BB_CAP_PAGE, " ", 1);   // a blinking cursor
+    show();
+    if(anim_key()) return 1;
+    frame_wait(&t, 40);
+  }
+  return 0;
+}
+
+static uint8_t boot_anim(void) {
+  uint32_t t = STK->CNT;
+  for(uint8_t f = 0; f < BA_FRAMES; f++) {
+    draw_logo(BA_TABLE[f]);
     show();
     if(anim_key()) return 1;
     frame_wait(&t, 40);                              // 25 fps
   }
-  for(uint8_t i = 0; i < 12; i++) { if(anim_key()) return 1; frame_wait(&t, 40); }   // hold ~0.5 s
-  return 0;
+  for(uint8_t i = 0; i < 8; i++) { if(anim_key()) return 1; frame_wait(&t, 40); }   // hold ~0.3 s
+  return hack();
 }
 
 static void fade(uint8_t in) {          // dissolve fb out (in = 0) or in, ~0.25 s
