@@ -32,6 +32,8 @@ B        = build
 SIM      = $(ROOT)/sim
 
 MENU_SRC = $(wildcard menu/src/*.c)
+# the menu's power saving (sleep, dim, standby): the power part of the games' shared code
+SYSX_POWER = -DSYSX_POWER_ONLY $(ROOT)/games/common/sysx.c
 LIB_SRC  = $(filter-out menu/src/main.c,$(MENU_SRC))
 MENU_H   = $(wildcard menu/src/*.h)
 
@@ -41,18 +43,18 @@ $(B)/kernel.elf: kernel/kernel.S kernel/kernel.ld Makefile
 	@mkdir -p $(B)
 	@$(CC) $(ARCH) -nostdlib -Wl,--defsym=KBASE=$(KBASE) -T kernel/kernel.ld -Wl,--build-id=none -o $@ $<
 
-$(B)/menu.elf: $(MENU_SRC) $(MENU_H) $(ROOT)/games/common/sysx.h $(ROOT)/games/common/joycal.h menu/ld/ch32v003.ld Makefile
+$(B)/menu.elf: $(MENU_SRC) $(MENU_H) $(ROOT)/games/common/sysx.c $(ROOT)/games/common/sysx.h $(ROOT)/games/common/joycal.h menu/ld/ch32v003.ld Makefile
 	@mkdir -p $(B)
 	@$(CC) -g -Os -flto -ffunction-sections -fdata-sections -fno-builtin -nostdlib $(ARCH) \
-	  -DF_CPU=24000000 -DKBASE=$(KBASE) -Imenu/src -I$(ROOT)/games/common -Wall -o $@ $(MENU_SRC) \
+	  -DF_CPU=24000000 -DKBASE=$(KBASE) -Imenu/src -I$(ROOT)/games/common -Wall -o $@ $(MENU_SRC) $(SYSX_POWER) \
 	  -T menu/ld/ch32v003.ld -lgcc -Wl,--gc-sections,--build-id=none
 
 # the Platanus edition's menu: the boot animation shows the full Platanus logo
 # (art/boot/platanus.py -> menu/src/bootanim_platanus.h) instead of PH-arrow-26
-$(B)/menu_platanus.elf: $(MENU_SRC) $(MENU_H) $(ROOT)/games/common/sysx.h $(ROOT)/games/common/joycal.h menu/ld/ch32v003.ld Makefile
+$(B)/menu_platanus.elf: $(MENU_SRC) $(MENU_H) $(ROOT)/games/common/sysx.c $(ROOT)/games/common/sysx.h $(ROOT)/games/common/joycal.h menu/ld/ch32v003.ld Makefile
 	@mkdir -p $(B)
 	@$(CC) -g -Os -flto -ffunction-sections -fdata-sections -fno-builtin -nostdlib $(ARCH) \
-	  -DF_CPU=24000000 -DKBASE=$(KBASE) -DEDITION_PLATANUS -Imenu/src -I$(ROOT)/games/common -Wall -o $@ $(MENU_SRC) \
+	  -DF_CPU=24000000 -DKBASE=$(KBASE) -DEDITION_PLATANUS -Imenu/src -I$(ROOT)/games/common -Wall -o $@ $(MENU_SRC) $(SYSX_POWER) \
 	  -T menu/ld/ch32v003.ld -lgcc -Wl,--gc-sections,--build-id=none
 
 $(B)/writer.elf: writer/main.c $(LIB_SRC) $(MENU_H) $(ROOT)/games/common/joycal.h menu/ld/ch32v003.ld Makefile

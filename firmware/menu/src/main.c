@@ -23,7 +23,8 @@
 // contrast is kept in the EEPROM save area, set at every start of the menu and handed to
 // the kernel with each install, for the games (games/common/sysx.h SYSX_CONTRAST).
 // Power: between frames and while waiting for a button the core sleeps (WFE until the
-// next SysTick compare) instead of spinning.
+// next SysTick compare) instead of spinning. No button for 60 s: the display dims; for
+// 3 min: display off and the MCU in standby (~10 uA) until a button (see idle_tick()).
 // Low battery (VDD below SYSX_BATT_MV, games/common/sysx.h, measured against the internal
 // 1.2 V reference at start and every ~5 s): "LOW BATTERY" over the top left corner and
 // a double beep. In the games, games/common/sysx.c beeps; UP + DOWN held 2 s there
@@ -78,7 +79,8 @@ static void wait_until(uint32_t t) {
     PFIC->IPRR[0] = 1u << SysTicK_IRQn;
   }
 }
-static void nap(uint8_t ms) { wait_until(STK->CNT + ms * DLY_MS_TIME); }
+static void idle_tick(void);
+static void nap(uint8_t ms) { idle_tick(); wait_until(STK->CNT + ms * DLY_MS_TIME); }
 
 // ---- OLED, vertical addressing ----------------------------------------------------
 static void oled_cmd(uint8_t a, uint8_t b, uint8_t c) {
@@ -594,6 +596,13 @@ __attribute__((noinline)) static void settings(void) {
 }
 
 // ---- input ------------------------------------------------------------------------
+// Auto power saving (games/common/sysx.c SYS_idle): every wait between frames and while
+// waiting for a button (nap) counts the time without a button: after SYSX_DIM_S (60 s) the
+// display dims, after SYSX_OFF_S (3 min) it goes off and the MCU into standby, until a
+// button wakes it (A at once, the others within ~0.26 s); the card is still there.
+static void idle_tick(void) {
+  SYS_idle(key() != K_NONE || JOY_up_pressed() || JOY_down_pressed(), CONTRAST[contrast], JOY_cal[0] * 4u);
+}
 
 static uint8_t key(void) {
   if(JOY_act_pressed())   return K_FIRE;

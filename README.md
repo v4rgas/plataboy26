@@ -38,7 +38,11 @@ Platanus Hack 26.
 >   A source of good cells: [this AliExpress listing](https://www.aliexpress.com/item/1005008569843235.html).
 >
 > To stretch either one, lower the contrast in the menu's Settings card (the lowest level takes
-> the typical draw from about 20 mA to 12 mA) and switch the console off when not playing. These
+> the typical draw from about 20 mA to 12 mA) and switch the console off when not playing. The
+> menu and the games built with `games/common` (Glacier) dim the screen after 1 minute without
+> a button and switch it off after 3 minutes, with the microcontroller in standby (a few tens
+> of µA, estimated); A wakes it at once, the other buttons within a quarter of a second, and
+> the game goes on where it was. These
 > play times are estimates from the measured current and typical cell capacities, not from
 > timed runs.
 
@@ -275,7 +279,6 @@ Development notes:
   calibrated to two bench measurements (`sim/core/emu.c`, "Power model";
   `sim/tools/power_calibrate.sh` refits it). `-H` prints a hash of every frame sent to the
   OLED, to compare two builds frame by frame. The Debug tab shows the same current estimate.
-
 
 ## Credits and licenses
 
