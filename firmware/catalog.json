@@ -41,6 +41,12 @@
       }
     },
     {
+      "name": "Glacier",
+      "file": "../games/glacier/bin/glacier.bin",
+      "build": "make -C games/glacier",
+      "card": "../art/cards/glacier.png"
+    },
+    {
       "name": "Hopper",
       "file": "../games/hopper/bin/hopper.bin",
       "build": "make -C games/hopper",

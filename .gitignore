@@ -34,6 +34,8 @@ games/microcity/upstream/
 games/microcity/build/
 games/microcity/bin/
 firmware/build-microcity/
+firmware/build-glacier/
+firmware/build-power/
 
 # Just One Boss: the cart is fetched by games/justoneboss/fetch.sh; generated sources
 games/justoneboss/upstream/

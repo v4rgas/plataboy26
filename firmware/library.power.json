@@ -1,0 +1,24 @@
+{
+  "comment": "The power-saving build (build-power/): Glacier as the only game, plus the Calibrator and Board Test tools, with the menu's and games/common's power saving (sleep between frames, frame sent by DMA while asleep, dim after 60 s and display off + MCU standby after 3 min without a button). Glacier is built from games/glacier (make -C games/glacier). python3 tools/pack.py --kbase 0x3C40 --kernel build-power/kernel.bin --menu build-power/menu.bin --writer build-power/writer.bin --library library.power.json --out build-power; make flash B=build-power",
+  "programs": [
+    {
+      "name": "Glacier",
+      "file": "../games/glacier/bin/glacier.bin",
+      "card": "../art/cards/glacier.png"
+    },
+    {
+      "name": "Calibrator",
+      "file": "../sim/web/roms/calibrator.bin",
+      "flags": [
+        "tool"
+      ]
+    },
+    {
+      "name": "Board Test",
+      "file": "../sim/web/roms/board_test.bin",
+      "flags": [
+        "tool"
+      ]
+    }
+  ]
+}

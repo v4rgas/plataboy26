@@ -1,0 +1,80 @@
+{
+  "comment": "The default library (library.json) with Glacier first, without Board Test (the EEPROM is 2499 bytes short with it; Calibrator alone is not enough). python3 tools/pack.py --kbase 0x3C40 --kernel build-glacier/kernel.bin --menu build-glacier/menu.bin --writer build-glacier/writer.bin --library library.glacier.json --out build-glacier; make flash B=build-glacier",
+  "programs": [
+    {
+      "name": "Glacier",
+      "file": "../games/glacier/bin/glacier.bin",
+      "card": "../art/cards/glacier.png"
+    },
+    {
+      "name": "Tiny Invaders",
+      "file": "../sim/web/roms/tiny_invaders.bin"
+    },
+    {
+      "name": "Tiny Arkanoid",
+      "file": "../sim/web/roms/tiny_arkanoid.bin"
+    },
+    {
+      "name": "Tiny Pacman",
+      "file": "../sim/web/roms/tiny_pacman.bin",
+      "card": "../art/cards/tiny_pacman.png"
+    },
+    {
+      "name": "Tiny Tris",
+      "file": "../sim/web/roms/tiny_tris.bin"
+    },
+    {
+      "name": "Tiny Boulder",
+      "file": "../sim/web/roms/tiny_boulder.bin"
+    },
+    {
+      "name": "Tiny Bubble",
+      "file": "../sim/web/roms/tiny_bubble.bin"
+    },
+    {
+      "name": "Tiny Doom",
+      "file": "../sim/web/roms/tiny_doom.bin"
+    },
+    {
+      "name": "Tiny Karate",
+      "file": "../sim/web/roms/tiny_karate.bin"
+    },
+    {
+      "name": "Tiny Lander",
+      "file": "../sim/web/roms/tiny_lander.bin"
+    },
+    {
+      "name": "Tiny Run",
+      "file": "../sim/web/roms/tiny_run.bin"
+    },
+    {
+      "name": "Tiny Shooter",
+      "file": "../sim/web/roms/tiny_shooter.bin"
+    },
+    {
+      "name": "Tiny Conway",
+      "file": "../sim/web/roms/tiny_conway.bin"
+    },
+    {
+      "name": "Hopper",
+      "file": "../sim/web/roms/hopper.bin",
+      "card": "../art/cards/hopper.png"
+    },
+    {
+      "name": "Just One Boss",
+      "file": "../sim/web/roms/justoneboss.bin",
+      "card": "../art/cards/justoneboss.png",
+      "data": {
+        "file": "../sim/web/roms/justoneboss.region",
+        "at": "0xE000"
+      }
+    },
+    {
+      "name": "Calibrator",
+      "file": "../sim/web/roms/calibrator.bin",
+      "flags": [
+        "tool"
+      ]
+    }
+  ]
+}
