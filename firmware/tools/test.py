@@ -69,7 +69,8 @@ def check(cond, msg):
     if not cond: fails.append(msg)
 
 
-MENU_AT = 3500     # the menu's card is up (after the boot animation and its fade, ~2.6 s)
+MENU_AT = 7000     # the menu's card is up (after the boot animation, the BipBop.cl takeover and the
+                   # fade: ~6.6 s)
 
 
 def nav(n, t0=MENU_AT):
@@ -115,11 +116,11 @@ def main():
             os.replace(sb, os.path.join(shots, f'{i + 1:02}_direct.pgm'))
 
     # 2. power-on with a game installed -> menu, cursor on the last game (Tiny Pacman =
-    # entry 3); the menu takes ~1 s to reinstall, then the animation
+    # entry 3); the menu takes ~1 s to reinstall, then the animation (~6.6 s)
     presses, rel = nav(2)
     s = os.path.join(T, 'm.pgm'); s0 = os.path.join(T, 'm0.pgm'); sa = os.path.join(T, 'ma.pgm')
     pw = rel + 4000
-    fl = run(flash, ee, pw + 5000, presses, [(pw + 1800, sa), (pw + 4500, s)], [pw],
+    fl = run(flash, ee, pw + 8500, presses, [(pw + 2500, sa), (pw + 8000, s)], [pw],
              os.path.join(T, 'ee2.bin'))
     run(flash, os.path.join(T, 'ee2.bin'), MENU_AT + 100, (), [(MENU_AT, s0)])
     check(struct.unpack_from('<I', fl, 0x3FC8)[0] == 0 and pgm(s) == pgm(s0) and is_menu(pgm(s), eed, 2),
@@ -135,7 +136,7 @@ def main():
 
     # 3. power loss in the middle of an install (Tiny Arkanoid, ~1.7 s)
     presses, rel = nav(1)
-    fl = run(flash, ee, rel + 6000, presses, [(rel + 5500, s)], [rel + 700])
+    fl = run(flash, ee, rel + 9500, presses, [(rel + 9000, s)], [rel + 700])
     cfg = struct.unpack_from('<IIII', fl, 0x3FC0)
     check(cfg[0] == 0x36324250 and cfg[2] == 0 and is_menu(pgm(s), eed),
           'power loss during an install: the menu is back at the next power-on')
