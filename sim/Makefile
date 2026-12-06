@@ -14,7 +14,7 @@ HDRS    = core/emu.h
 all: chsim web/chsim.wasm
 
 chsim: $(CORE) core/cli.c $(HDRS)
-	cc -O2 -Wall -Wextra -Wno-unused-parameter -o $@ $(CORE) core/cli.c
+	cc -O2 -fno-tree-loop-distribute-patterns -Wall -Wextra -Wno-unused-parameter -o $@ $(CORE) core/cli.c
 
 web/chsim.wasm: $(CORE) core/wasm_api.c $(HDRS)
 	$(WASMCC) --target=wasm32 -O3 -nostdlib -ffreestanding -Wall \

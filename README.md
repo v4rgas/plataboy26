@@ -270,6 +270,12 @@ Development notes:
   headless with scripted input and compares the final frame against `sim/tools/golden.txt`.
 * `sim/chsim <fw.bin|.hex> -t ms -p btn@from-to -s ms:file.pgm -a audio.raw`: scripted headless runs.
 * Load `.elf` files in the UI to get symbol names for the PC and for fault reports.
+* `-m` (and `-M ms` to start later) prints an estimate of the supply current over the run and
+  its parts (core, ADC, OLED, I2C, EEPROM, buzzer): a model from the CH32V003 datasheet,
+  calibrated to two bench measurements (`sim/core/emu.c`, "Power model";
+  `sim/tools/power_calibrate.sh` refits it). `-H` prints a hash of every frame sent to the
+  OLED, to compare two builds frame by frame. The Debug tab shows the same current estimate.
+
 
 ## Credits and licenses
 

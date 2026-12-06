@@ -19,6 +19,12 @@
 //   -R <file.bin>        fill SRAM with 0xA5 at power-up and write it (2 KiB) to this file at
 //                        the end: bytes still 0xA5 above .bss were never used (stack depth)
 //   -v <mV>              supply voltage (default 3300): the battery, as the ADC's Vref reads it
+//   -m                   power report: estimated average supply current and its parts (the
+//                        model in emu.c "Power model"; 3.3 V), and play time on coin cells
+//   -M <ms>              start the power measurement at this time (e.g. after the boot)
+//   -H                   frame trace: "frame <n> <ms> <hash>" for each frame written to the OLED
+//                        (GDDRAM wrap-around): two builds that should look the same, compared
+//                        frame by frame
 //   -q                   quiet (no stats)
 //
 // Prints serial output, simulator warnings and run statistics.
@@ -76,7 +82,7 @@ static void save_pgm(const char *file) {
 }
 
 int main(int argc, char **argv) {
-  if(argc < 2) { fprintf(stderr, "usage: %s firmware.bin [-t ms] [-p btn@a-b] [-s ms:file.pgm] [-a audio.raw] [-e in.bin] [-E out.bin] [-F flash.bin] [-P ms] [-S ms] [-R ram.bin] [-r 11|12|13] [-v mV] [-L leak ohms] [-q]\n", argv[0]); return 1; }
+  if(argc < 2) { fprintf(stderr, "usage: %s firmware.bin [-t ms] [-p btn@a-b] [-s ms:file.pgm] [-a audio.raw] [-e in.bin] [-E out.bin] [-F flash.bin] [-P ms] [-S ms] [-R ram.bin] [-r 11|12|13] [-v mV] [-L leak ohms] [-m] [-M ms] [-H] [-q]\n", argv[0]); return 1; }
   static uint8_t img[FLASH_SIZE];
   memset(img, 0xFF, sizeof img);
   uint32_t len = 0;
@@ -96,7 +102,7 @@ int main(int argc, char **argv) {
   const char *audio_file = 0, *ee_in = 0, *ee_out = 0, *flash_out = 0, *ram_out = 0;
   uint32_t power[16], npow = 0, soft[16], nsoft = 0;
   int board = 13;
-  uint32_t vcc = 0, leak = 0;
+  uint32_t vcc = 0, leak = 0, pwr_on = 0, pwr_from = 0, ftrace = 0, fseen = 0, fn = 0;
   for(int i = 2; i < argc; i++) {
     if(!strcmp(argv[i], "-t") && i + 1 < argc) total_ms = (uint32_t)atoi(argv[++i]);
     else if(!strcmp(argv[i], "-i") && i + 1 < argc) {
@@ -133,6 +139,9 @@ int main(int argc, char **argv) {
     else if(!strcmp(argv[i], "-v") && i + 1 < argc) vcc = (uint32_t)atoi(argv[++i]);
     else if(!strcmp(argv[i], "-L") && i + 1 < argc) leak = (uint32_t)atoi(argv[++i]);   // joypad leak, ohms
     else if(!strcmp(argv[i], "-q")) quiet = 1;
+    else if(!strcmp(argv[i], "-m")) pwr_on = 1;
+    else if(!strcmp(argv[i], "-H")) ftrace = 1;
+    else if(!strcmp(argv[i], "-M") && i + 1 < argc) { pwr_on = 1; pwr_from = (uint32_t)atoi(argv[++i]); }
   }
 
   emu_init();
@@ -158,7 +167,14 @@ int main(int argc, char **argv) {
     for(uint32_t k = 0; k < npow; k++) if(power[k] == ms && ms) emu_reset();
     for(uint32_t k = 0; k < nsoft; k++) if(soft[k] == ms && ms) emu_soft_reset();
     for(uint32_t k = 0; k < ns; k++) if(shot[k].at == ms) save_pgm(shot[k].file);
+    if(pwr_on && ms == pwr_from) emu_power_reset();
     status = emu_run_us(1000);
+    if(ftrace && E.oled.frames != fseen) {
+      fseen = E.oled.frames;
+      uint32_t h = 2166136261u;
+      for(int p = 0; p < 8; p++) for(int x = 0; x < 128; x++) h = (h ^ E.oled.ram[p][x]) * 16777619u;
+      printf("frame %u %u %08x\n", fn++, ms, h);
+    }
     if(af) { fwrite(E.audio, 2, E.audio_len, af); }
     E.audio_len = 0;
     if(status) { fprintf(stderr, "stopped at %u ms (status %u)\n", ms, status); break; }
@@ -187,6 +203,25 @@ int main(int argc, char **argv) {
     fclose(f);
   }
 
+  if(pwr_on) {
+    EmuPower p;
+    emu_power_get(&p);
+    double T = p.seconds > 0 ? p.seconds : 1e-9, tot = 0;
+    for(int k = 0; k < PW_N; k++) tot += p.q[k];
+    double ma = tot / T;
+    printf("power: %.2f mA average over %.3f s (model at 3.3 V)  CR2032 ~120 mAh: %.1f h  LIR2032 ~40 mAh: %.1f h\n",
+           ma, p.seconds, 120.0 / ma, 40.0 / ma);
+    for(int k = 0; k < PW_N; k++)
+      if(p.q[k] > 0) printf("  %-12s %6.2f mA  %4.1f %%\n", emu_power_names[k], p.q[k] / T, 100.0 * p.q[k] / (tot > 0 ? tot : 1));
+    printf("  core: running %.1f %%, sleeping %.1f %%, standby %.1f %% of the time\n",
+           100.0 * p.t_run / T, 100.0 * p.t_sleep / T, 100.0 * p.t_standby / T);
+    printf("  oled: lit %.1f %% of the time, %.1f %% of the pixels lit on average while lit\n",
+           100.0 * p.oled_on_s / T, p.oled_on_s > 0 ? 100.0 * p.lit_s / p.oled_on_s : 0.0);
+    printf("  oled data stream: %u bytes, hash %08x\n", E.oled.data_bytes, emu_oled_stream_hash());
+    printf("power-csv %.3f", ma);
+    for(int k = 0; k < PW_N; k++) printf(" %.3f", p.q[k] / T);
+    printf(" %.4f %.4f %.4f %.4f %.4f\n", p.t_run / T, p.t_sleep / T, p.oled_on_s / T, p.lit_s / T, p.drive_s / T);
+  }
   if(E.uart_len) { printf("--- serial ---\n%.*s\n", (int)E.uart_len, E.uart); }
   if(E.log_len) { printf("--- simulator ---\n%.*s", (int)E.log_len, E.log); }
   if(!quiet) {

@@ -214,7 +214,9 @@ function updateStats(now) {
   const emuSec = (s.cycles - state.stat.cycles) / (s.hclk || 1);
   const fps = (s.oledFrames - state.stat.frames) / dtReal;
   const bps = (s.oledBytes - state.stat.bytes) / dtReal;
-  state.stat = { t: now, cycles: s.cycles, frames: s.oledFrames, bytes: s.oledBytes };
+  const dq = s.powerQ - (state.stat.q || 0), ds = s.powerS - (state.stat.s || 0);
+  const ma = ds > 0 ? dq / ds : 0, maOled = ds > 0 ? (s.powerQOled - (state.stat.qo || 0)) / ds : 0;
+  state.stat = { t: now, cycles: s.cycles, frames: s.oledFrames, bytes: s.oledBytes, q: s.powerQ, qo: s.powerQOled, s: s.powerS };
 
   const live = state.running && state.powered;
   $('#pill-clock').textContent = `${(s.hclk / 1e6).toFixed(s.hclk % 1e6 ? 1 : 0)} MHz`;
@@ -233,6 +235,7 @@ function updateStats(now) {
     ['OLED refresh', `${fps.toFixed(1)} fps`],
     ['I2C payload', `${(bps / 1024).toFixed(1)} KiB/s`],
     ['CPU', s.sleeping ? 'sleeping (WFI)' : 'running'],
+    ['supply (model)', ds > 0 ? `${ma.toFixed(1)} mA (OLED ${maOled.toFixed(1)}), CR2032 ~${(120 / ma).toFixed(1)} h` : '—'],
     ['PC', hex(s.pc) + (sym ? ` <${sym}>` : '')],
   ];
   $('#stats').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${v.replace(/</g, '&lt;')}</dd>`).join('');

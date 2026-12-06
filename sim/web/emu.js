@@ -80,6 +80,9 @@ export class Emulator {
       oledBytes: w.oled_bytes() >>> 0,
       oledFrames: w.oled_frames() >>> 0,
       status: w.status(),
+      powerQ: w.power_q ? w.power_q() : 0,        // mA*s (power model, emu.c)
+      powerQOled: w.power_q_oled ? w.power_q_oled() : 0,
+      powerS: w.power_s ? w.power_s() : 0,
     };
   }
 

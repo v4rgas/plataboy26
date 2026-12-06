@@ -46,6 +46,12 @@ EXPORT(sleeping)     uint32_t w_sleeping(void)           { return E.sleeping; }
 EXPORT(oled_bytes)   uint32_t w_oled_bytes(void)         { return E.oled.data_bytes; }
 EXPORT(oled_frames)  uint32_t w_oled_frames(void)        { return E.oled.frames; }
 EXPORT(oled_on)      uint32_t w_oled_on(void)            { return E.oled.on && E.oled.charge_pump; }
+// power model (emu.c): charge so far in mA*s and the part of it the OLED drew; the UI
+// averages them over its update interval
+static EmuPower wpw;
+EXPORT(power_q)      double   w_power_q(void)  { emu_power_get(&wpw); double s = 0; for(int k = 0; k < PW_N; k++) s += wpw.q[k]; return s; }
+EXPORT(power_q_oled) double   w_power_q_oled(void) { return wpw.q[PW_OLED_BASE] + wpw.q[PW_OLED_PIXELS]; }
+EXPORT(power_s)      double   w_power_s(void)  { return wpw.seconds; }
 EXPORT(sram_ptr)     uint8_t *w_sram_ptr(void)           { return E.sram; }
 
 EXPORT(set_vcc)      void     w_set_vcc(uint32_t mv)     { E.vcc_mv = mv; }

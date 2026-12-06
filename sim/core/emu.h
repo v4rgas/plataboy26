@@ -228,5 +228,24 @@ uint32_t emu_pc(void);
 uint32_t emu_peek32(uint32_t addr);       // debug: a bus read without side effects on memory
 uint64_t emu_cycles(void);            // flash pages erased + programmed since power-on
 
+// ---- power model (emu.c, "Power model"): estimated supply current, integrated over time ----
+// q[] is charge in mA*s per part; seconds the time integrated. Divide for the average mA.
+enum { PW_CPU_RUN, PW_CPU_SLEEP, PW_CPU_STANDBY, PW_ADC, PW_OLED_BASE, PW_OLED_PIXELS,
+       PW_I2C, PW_EEPROM, PW_BUZZER, PW_N };
+typedef struct {
+  double q[PW_N];               // mA*s per part
+  double t_run, t_sleep, t_standby;   // seconds the core ran, slept (WFI/WFE), was in standby
+  double seconds;               // total time integrated
+  double oled_on_s;             // seconds the panel was lit (display on, charge pump on)
+  double lit_s;                 // integral of the lit pixel fraction while lit
+  double drive_s;               // integral of lit fraction x contrast/precharge factor while lit
+} EmuPower;
+extern const char *const emu_power_names[PW_N];
+void   emu_power_get(EmuPower *p);    // up to now
+void   emu_power_reset(void);         // start a new measurement here
+double emu_power_now_ma(void);        // the estimated supply current at this moment
+uint32_t emu_oled_stream_hash(void);  // hash of every byte of OLED display data so far: two
+                                      // builds that send the same frames give the same hash
+
 extern uint8_t  eeprom_mem[EEPROM_SIZE];
 extern uint32_t eeprom_dirty;   // incremented on every committed write (for persistence)

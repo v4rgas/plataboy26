@@ -70,7 +70,6 @@ static uint64_t irq_line;        // level-sensitive interrupt lines from periphe
 static uint8_t  event_flag;      // WFE event latch
 static uint64_t awu_at;          // next AWU wake-up (0 = off)
 static uint32_t awu_csr, awu_wr, awu_psc;
-static uint32_t pwr_ctlr;
 
 // pre-decoded flash instructions (rebuilt on load, not part of the save state)
 static uint32_t dcache[FLASH_SIZE / 2];
@@ -84,6 +83,18 @@ static void stk_service(void);
 static void adc_service(void);
 static void dma_i2c_request(void);
 static void system_reset(uint32_t flags);
+static void pw_update(void);
+static void pw_i2c_byte(void);
+static void pw_add(int part, double ma, double seconds);
+static int32_t oled_lit;
+static uint32_t pwr_ctlr;
+static uint32_t oled_stream_hash = 2166136261u;
+static const uint8_t POP4[16] = { 0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4 };
+static inline int pop8(uint8_t v) { return POP4[v & 15] + POP4[v >> 4]; }
+// AT24CM01 (Microchip datasheet DS20005451): read ICC 1 mA max at 400 kHz, write ICC 3 mA
+// max (5.5 V); [EST] at 3.3 V typical: 0.5 mA while it sends, 2 mA for the whole tWR.
+#define PW_EE_READ_MA     0.5
+#define PW_EE_WRITE_MA    2.0
 
 // -----------------------------------------------------------------------------------
 // Logging helpers
@@ -116,9 +127,11 @@ static void clk_update(void) {
   uint32_t h = sysclk / HPRE_DIV[(E.sys.rcc_cfgr0 >> 4) & 15];
   if(h != E.hclk) {
     stk_rebase(E.cycles);
+    pw_update();                                  // the time so far at the old clock
     E.hclk = h;
     audio_set_step();
   }
+  pw_update();
 }
 
 static inline uint32_t flash_latency(void) { return (E.sys.actlr & 3) ? 1 : 0; }
@@ -259,6 +272,7 @@ static void buzzer_update(void) {
   if(lvl != E.buzzer_level) {
     audio_advance(E.cycles);
     E.buzzer_level = lvl;
+    pw_update();
   }
 }
 
@@ -299,6 +313,8 @@ static void oled_reset(void) {
   o->expect_ctrl = 1;
   // GDDRAM content is undefined after power-up: fill with noise like a real panel
   for(int p = 0; p < 8; p++) for(int c = 0; c < 128; c++) o->ram[p][c] = (uint8_t)rng_next();
+  oled_lit = -1;
+  pw_update();
 }
 
 static int oled_argc(uint8_t c) {
@@ -340,6 +356,7 @@ static void oled_exec(void) {
     case 0x2F: o->scroll_on = 1; break;
     default: break;   // scroll setup, zoom, NOP, ...
   }
+  pw_update();
 }
 
 static void oled_command(uint8_t v) {
@@ -357,7 +374,11 @@ static void oled_command(uint8_t v) {
 
 static void oled_data(uint8_t v) {
   SSD1306_t *o = &E.oled;
-  o->ram[o->page & 7][o->col & 0x7F] = v;
+  uint8_t *cell = &o->ram[o->page & 7][o->col & 0x7F];
+  if(oled_lit >= 0) oled_lit += pop8(v) - pop8(*cell);
+  *cell = v;
+  pw_update();
+  oled_stream_hash = (oled_stream_hash ^ v) * 16777619u;   // FNV-1a of every data byte
   o->data_bytes++;
   if(o->mem_mode == 0) {                       // horizontal
     if(o->col >= o->col_end) {
@@ -413,6 +434,7 @@ static void eeprom_commit(void) {
   m->latch_any = 0; memset(m->latch_mask, 0, sizeof(m->latch_mask));
   m->busy_until = E.cycles + (uint64_t)E.hclk / 1000000u * EEPROM_TWR_US;
   m->writes++; eeprom_dirty++;
+  pw_add(PW_EEPROM, PW_EE_WRITE_MA, EEPROM_TWR_US * 1e-6);
 }
 
 static int eeprom_i2c_address(uint8_t addr_byte) {
@@ -681,6 +703,7 @@ static void i2c_service(void) {
       i->start_pending = 0;
     } else if(kind == 2) {                          // byte shifted out
       i->shifting = 0;
+      pw_i2c_byte();
       if(i->is_addr) {
         int ack = i2c_dev_address(i->shift_byte);
         if(ack) {
@@ -713,6 +736,7 @@ static void i2c_service(void) {
       if(i->start_pending) i2c_event(1, 1);
     } else if(kind == 4) {                          // byte received
       i->shifting = 0;
+      pw_i2c_byte();
       uint8_t v = i2c_dev_read();
       // ACK/NACK: ACK bit at the end of the byte, or at its start with POS (2-byte reads);
       // LAST NACKs the byte that completes the DMA transfer (channel 7 = I2C1_RX)
@@ -1036,6 +1060,7 @@ static void adc_write(uint32_t off, uint32_t v) {
     case 0x50: a->dlyr = v; break;
   }
   adc_service();
+  if(off == 0x08) pw_update();
 }
 
 // ---- RCC / FLASH ------------------------------------------------------------------
@@ -1093,7 +1118,7 @@ static void rcc_write(uint32_t off, uint32_t v) {
       s->rcc_rstsckr = (s->rcc_rstsckr & 0xFF000000) | (v & 0x1);
       break;
   }
-  clk_update();
+  clk_update();                                   // (and the power model: clocks, ADC)
 }
 
 // Fast (64-byte page) erase and programming, as used by WCH's FLASH_ROM_ERASE/WRITE:
@@ -1480,6 +1505,169 @@ static void bus_write(uint32_t a, uint32_t v, int size) {
   }
   if(periph) periph_write(base, v);
   else sys_write(base, v);
+}
+
+
+// -----------------------------------------------------------------------------------
+// Power model: an estimate of the supply current, integrated over time
+// -----------------------------------------------------------------------------------
+// Where each number comes from:
+//   [DS]   CH32V003 datasheet V1.7 (WCH), section 3.3.4: Table 3-6-1 (Run mode, code in
+//          flash, VDD 3.3 V), Table 3-7-1 (Sleep mode, VDD 3.3 V), Table 3-8 (Standby),
+//          Table 3-23 (ADC supply current). Typical values measured by WCH at 25 C.
+//   [MEAS] measured on a plataboy26 board at 3.3 V, contrast 127 (firmware/menu/src/main.c,
+//          README "About the battery"): menu 17 mA with 16 % of the pixels lit, Tiny Pacman
+//          33 mA with 76 % lit. The two OLED constants below are fitted to these two points
+//          (sim/tools/power_calibrate.sh); everything else is from [DS] or [EST].
+//   [EST]  estimates: no datasheet figure that fits the board, or not measured yet.
+// The model runs at 3.3 V (the datasheet's and the bench's voltage), whatever -v says.
+// What it cannot see: OLED frame rate (0xD5) and VCOMH (0xDB) effects, VDD below 3 V
+// ([DS] note 2: the MCU draws more), temperature, the coin cell's own behaviour.
+
+// HSI rows of [DS] Tables 3-6-1 / 3-7-1, mA: { MHz, run all peripherals on, run all off,
+// sleep all on, sleep all off }. 48 and 16 MHz use the PLL (HSI x 2), 24, 8 and 0.75 MHz
+// the AHB prescaler (the datasheet's test conditions).
+static const float PW_MCU_NOPLL[3][5] = {
+  { 0.75f, 1.1f, 1.1f, 0.5f, 0.4f }, { 8, 2.4f, 2.0f, 1.0f, 0.6f }, { 24, 4.6f, 3.5f, 2.1f, 1.0f } };
+static const float PW_MCU_PLL[2][5] = {
+  { 16, 4.0f, 3.3f, 1.8f, 1.0f }, { 48, 6.4f, 4.0f, 4.1f, 1.7f } };
+#define PW_STANDBY_MA     0.0091   // [DS] Table 3-8: standby, LSI on, 3.3 V (9.1 uA)
+#define PW_ADC_MA         0.370    // [DS] Table 3-23: ADC supply current, counted while ADON = 1
+#define PW_OLED_SLEEP_MA  0.010    // [DS] SSD1306 rev 1.1 Table 10-1: sleep IDD + ICC, max 10 uA each [EST]
+#define PW_OLED_LOGIC_MA  0.30     // [EST] display on, charge pump off: logic only (SSD1306 IDD typ)
+// [MEAS] fitted: panel on, charge pump on. Base: charge pump, COM/segment drivers, the
+// module's regulator, whatever the panel draws with nothing lit. Pixels: the segment
+// current at 100 % lit, contrast 127, default precharge (0x22), seen from the cell (the
+// charge pump is a doubler: it draws ~2x the panel current at VBAT).
+double emu_oled_base_ma = 11.44;     // tools/power_calibrate.sh
+double emu_oled_px_ma   = 23.97;
+// [EST] I2C: two 10 k pull-ups to 3.3 V (README pin table); while a byte is on the bus SCL
+// is low ~2/3 of the time (fast mode, duty 2:1) and SDA ~1/2: 0.33 mA x (0.67 + 0.5).
+#define PW_I2C_BUS_MA     0.39
+// AT24CM01: PW_EE_READ_MA, PW_EE_WRITE_MA at the top of this file
+// [EST] buzzer: VCC through 22 R + the MLT-5030 coil (~16 R) while PA1 is low; in the
+// BUZ_PULSE_US pulses (games/common/buzzer.h) the coil's inductance keeps the mean near
+// 40 mA. Times the fraction of time the pin is low.
+#define PW_BUZZER_MA      40.0
+
+const char *const emu_power_names[PW_N] = {
+  "cpu run", "cpu sleep", "cpu standby", "adc", "oled base", "oled pixels", "i2c bus", "eeprom", "buzzer"
+};
+
+static EmuPower pw;
+static uint64_t pw_last;            // cycle of the last integration step
+static double   pw_cur[PW_N];       // currents of the present state (mA)
+static double   pw_lit_frac, pw_drive;   // of the present state
+static int32_t  oled_lit = -1;      // lit pixels in GDDRAM (-1: count again)
+
+
+static int pw_standby(void) { return (E.pfic_sctlr & 0x4) && (pwr_ctlr & 0x2); }   // SLEEPDEEP + PDDS
+
+static double pw_interp(const float t[][5], int n, double mhz, int col) {
+  if(mhz <= t[0][0]) return t[0][col] * (mhz / t[0][0] > 0.5 ? 1.0 : 0.5 + mhz / t[0][0]);
+  for(int k = 1; k < n; k++)
+    if(mhz <= t[k][0]) return t[k-1][col] + (t[k][col] - t[k-1][col]) * (mhz - t[k-1][0]) / (t[k][0] - t[k-1][0]);
+  return t[n-1][col] * mhz / t[n-1][0];
+}
+
+// [EST] share of the datasheet's "all peripherals enabled" extra current per enabled clock
+static double pw_periph_share(void) {
+  uint32_t a2 = E.sys.rcc_apb2pcenr, a1 = E.sys.rcc_apb1pcenr, ah = E.sys.rcc_ahbpcenr;
+  double s = 0;
+  if(a2 & (1u << 11)) s += 0.30;           // TIM1
+  if(a2 & (1u << 9))  s += 0.12;           // ADC1 (digital part; the analog part is PW_ADC_MA)
+  if(a2 & (1u << 14)) s += 0.10;           // USART1
+  if(a2 & (1u << 12)) s += 0.10;           // SPI1
+  if(a2 & (1u << 2))  s += 0.03;           // GPIOA, C, D
+  if(a2 & (1u << 4))  s += 0.03;
+  if(a2 & (1u << 5))  s += 0.03;
+  if(a2 & 1u)         s += 0.02;           // AFIO
+  if(a1 & 1u)         s += 0.15;           // TIM2
+  if(a1 & (1u << 21)) s += 0.08;           // I2C1
+  if(a1 & (1u << 11)) s += 0.01;           // WWDG
+  if(a1 & (1u << 28)) s += 0.01;           // PWR
+  if(ah & 1u)         s += 0.02;           // DMA1
+  return s > 1 ? 1 : s;
+}
+
+static void pw_state(void) {
+  for(int k = 0; k < PW_N; k++) pw_cur[k] = 0;
+  // MCU core + clocks
+  double mhz = (E.hclk ? E.hclk : 8000000u) / 1e6, sh = pw_periph_share();
+  int pll = (E.sys.rcc_cfgr0 & 3) == 2;
+  const float (*t)[5] = pll ? PW_MCU_PLL : PW_MCU_NOPLL;
+  int n = pll ? 2 : 3;
+  if(E.sleeping && pw_standby()) pw_cur[PW_CPU_STANDBY] = PW_STANDBY_MA;
+  else if(E.sleeping) {
+    double on = pw_interp(t, n, mhz, 3), off = pw_interp(t, n, mhz, 4);
+    pw_cur[PW_CPU_SLEEP] = off + (on - off) * sh;
+  } else {
+    double on = pw_interp(t, n, mhz, 1), off = pw_interp(t, n, mhz, 2);
+    pw_cur[PW_CPU_RUN] = off + (on - off) * sh;
+  }
+  if((E.adc.ctlr2 & 1) && !(E.sleeping && pw_standby())) pw_cur[PW_ADC] = PW_ADC_MA;
+  // OLED
+  SSD1306_t *o = &E.oled;
+  pw_lit_frac = pw_drive = 0;
+  if(!o->on) pw_cur[PW_OLED_BASE] = PW_OLED_SLEEP_MA;
+  else if(!o->charge_pump) pw_cur[PW_OLED_BASE] = PW_OLED_LOGIC_MA;
+  else {
+    if(oled_lit < 0) {
+      oled_lit = 0;
+      for(int p = 0; p < 8; p++) for(int c = 0; c < 128; c++) oled_lit += pop8(o->ram[p][c]);
+    }
+    double f = o->entire_on ? 1.0 : oled_lit / 8192.0;
+    if(o->invert) f = 1.0 - f;
+    f *= (o->mux + 1) / 64.0;                    // rows not scanned are not lit
+    // segment current ~ contrast (SSD1306: ISEG = contrast / 256 x Iref); the current drive
+    // phase is 50 DCLKs of the row's phase1 + phase2 + 50 (0xD9), normalised to the
+    // default 0x22. The brightness follows the same factor: precharge buys no efficiency.
+    uint32_t p1 = o->precharge & 15, p2 = o->precharge >> 4;
+    if(!p1) p1 = 2;
+    if(!p2) p2 = 2;
+    double drive = (o->contrast + 1) / 128.0 * 54.0 / (double)(p1 + p2 + 50);
+    pw_lit_frac = f; pw_drive = f * drive;
+    pw_cur[PW_OLED_BASE] = emu_oled_base_ma;
+    pw_cur[PW_OLED_PIXELS] = emu_oled_px_ma * f * drive;
+  }
+  pw_cur[PW_BUZZER] = PW_BUZZER_MA * E.buzzer_level / 256.0;
+}
+
+// Integrates the present currents up to now, then takes the new state. Called after every
+// change that moves the current (sleep, clock, OLED, buzzer, ADC, peripheral clocks).
+static void pw_update(void) {
+  if(E.cycles > pw_last && E.hclk) {
+    double dt = (double)(E.cycles - pw_last) / E.hclk;
+    for(int k = 0; k < PW_N; k++) pw.q[k] += pw_cur[k] * dt;
+    pw.seconds += dt;
+    if(pw_cur[PW_CPU_RUN] > 0) pw.t_run += dt;
+    else if(pw_cur[PW_CPU_SLEEP] > 0) pw.t_sleep += dt;
+    else pw.t_standby += dt;
+    if(pw_cur[PW_OLED_PIXELS] > 0 || pw_cur[PW_OLED_BASE] == emu_oled_base_ma) {
+      pw.oled_on_s += dt; pw.lit_s += pw_lit_frac * dt; pw.drive_s += pw_drive * dt;
+    }
+  }
+  pw_last = E.cycles;
+  pw_state();
+}
+
+// charge that comes in pieces (bus bytes, EEPROM write cycles)
+static void pw_add(int part, double ma, double seconds) { pw.q[part] += ma * seconds; }
+
+static void pw_i2c_byte(void) {
+  double s = 9.0 * i2c_bit_cycles() / (E.hclk ? E.hclk : 1);
+  pw_add(PW_I2C, PW_I2C_BUS_MA, s);
+  if(E.i2c.dev == 2) pw_add(PW_EEPROM, PW_EE_READ_MA, s);
+}
+
+void emu_power_get(EmuPower *p) { pw_update(); *p = pw; }
+void emu_power_reset(void) { pw_update(); memset(&pw, 0, sizeof pw); }
+uint32_t emu_oled_stream_hash(void) { return oled_stream_hash; }
+double emu_power_now_ma(void) {
+  pw_update();
+  double s = 0;
+  for(int k = 0; k < PW_N; k++) s += pw_cur[k];
+  return s;
 }
 
 // -----------------------------------------------------------------------------------
@@ -1981,6 +2169,21 @@ illegal:
 }
 
 // -----------------------------------------------------------------------------------
+// Standby (SLEEPDEEP + PDDS, then WFI/WFE): HCLK stops, so SysTick stands still; only the
+// EXTI lines (pins, AWU) wake the core, which goes on after the WFI with the system clock
+// back on HSI (PLL off: RM 2.3.2/3.2). SRAM and registers are kept.
+static uint8_t stk_frozen;
+static void standby_enter(void) { stk_rebase(E.cycles); stk_frozen = 1; stk_match_at = 0; sched(); }
+static void standby_exit(void) {
+  stk_frozen = 0;
+  E.stk.t0 = E.cycles;                             // the counter goes on from where it stopped
+  E.sys.rcc_ctlr &= ~((1u << 24) | (1u << 25));    // PLLON, PLLRDY
+  E.sys.rcc_cfgr0 &= ~3u;                          // SW = HSI
+  clk_update();
+  stk_schedule(); stk_service(); sched();
+}
+
+// -----------------------------------------------------------------------------------
 // Run loop
 // -----------------------------------------------------------------------------------
 uint32_t emu_run_cycles(uint64_t n) {
@@ -1990,8 +2193,13 @@ uint32_t emu_run_cycles(uint64_t n) {
     if(E.cycles >= E.next_event) service_events();
     uint64_t pend = irq_pending_all() & E.irq_enabled;
     if(E.sleeping) {
-      int wake = E.sleeping == 1 ? pend != 0
-                                 : (event_flag || ((E.pfic_sctlr & 0x10) && irq_pending_all()) || pend);
+      int wake;
+      if(stk_frozen) {                             // standby: only EXTI lines (events or
+        uint64_t ext = (1ull << IRQ_EXTI) | (1ull << IRQ_AWU);   // interrupts) and the AWU
+        wake = event_flag || (irq_pending_all() & ext & (E.irq_enabled | ((E.pfic_sctlr & 0x10) ? ~0ull : 0)));
+      } else
+        wake = E.sleeping == 1 ? pend != 0
+                               : (event_flag || ((E.pfic_sctlr & 0x10) && irq_pending_all()) || pend);
       if(!wake) {
         uint64_t t = E.next_event < end ? E.next_event : end;
         if(t > E.cycles) E.cycles = t;
@@ -1999,14 +2207,22 @@ uint32_t emu_run_cycles(uint64_t n) {
       }
       if(E.sleeping == 2) event_flag = 0;
       E.sleeping = 0;
+      if(stk_frozen) standby_exit();
+      pw_update();
+      pend = irq_pending_all() & E.irq_enabled;
     }
     if(pend && (E.mstatus & MSTATUS_MIE)) take_interrupt();
     E.cycles += step();
+    if(E.sleeping) {                               // WFI / WFE just executed
+      if(pw_standby()) standby_enter();
+      pw_update();
+    }
     E.instret++;
     if(reset_pending) { reset_pending = 0; system_reset(1u << 28); }  // SFTRSTF
     if(E.status != ST_OK) break;
   }
   audio_advance(E.cycles);
+  pw_update();
   return E.status;
 }
 
@@ -2032,11 +2248,12 @@ void emu_set_buttons(uint32_t mask) {
 // Reset / init / load
 // -----------------------------------------------------------------------------------
 static void system_reset(uint32_t flags) {
+  pw_update();
   uint32_t keep_rst = E.sys.rcc_rstsckr & 0xFF000000, flash_ops = E.sys.flash_ops;
   // CPU
   memset(E.x, 0, sizeof(E.x));
   E.pc = 0; E.mstatus = 0x1800; E.mtvec = 0; E.mepc = 0; E.mcause = 0; E.mtval = 0;
-  E.intsyscr = 0; E.hpe_depth = 0; E.sleeping = 0; E.status = ST_OK;
+  E.intsyscr = 0; E.hpe_depth = 0; E.sleeping = 0; E.status = ST_OK; stk_frozen = 0;
   // clock: HSI, HPRE = /3 -> 8 MHz after reset
   memset(&E.sys, 0, sizeof(E.sys));
   E.sys.rcc_ctlr = 0x00000083;
@@ -2075,6 +2292,7 @@ void emu_soft_reset(void) {
 
 void emu_reset(void) {
   // power-on reset: also resets the OLED (it shares the supply)
+  pw_update();
   E.cycles = 0; E.instret = 0;
   E.audio_len = 0; E.audio_pos = 0; E.audio_pos_frac = 0; E.audio_last = 0; E.audio_acc = 0;
   E.audio_hp = 0; E.audio_prev = 0; E.buzzer_level = 0;
@@ -2148,4 +2366,5 @@ void emu_state_load(const uint8_t *buf) {
   memcpy(misc_addr, x.misc_addr, sizeof(misc_addr)); memcpy(misc_val, x.misc_val, sizeof(misc_val));
   E.audio_len = 0;
   dcache_build();
+  oled_lit = -1; pw_last = E.cycles; pw_update();
 }
