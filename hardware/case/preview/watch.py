@@ -1,8 +1,5 @@
 """Rebuild case.glb (and stand.glb) whenever ../case.py, ../stand.py or ../stand_topo.* change.
-Run: uv run --python 3.12 --with build123d --with trimesh python watch.py
-
-If stand.py is missing, the released quick-stand STL (STL_FALLBACK) is shown instead, with a built-in
-seated pose; as soon as stand.py exists and builds, it replaces the STL.
+Run: uv run --python 3.12 --with build123d --with segno python watch.py
 
 The stand is optional. stand.py is exec'd after case.py in a copy of case.py's namespace; the stand
 builder is discovered by name (see find_stand). A stand failure never blocks the case preview: it is
@@ -19,13 +16,6 @@ STEP = HERE.parent.parent / 'fab' / 'console_v1.3.step'
 COLORS = {'front': 'steelblue', 'tray': 'orange', 'door': 'tomato', 'dpad': 'gray',
           'btn_a': 'gold', 'btn_b': 'orchid', 'slider': 'mediumseagreen'}
 STAND_COLOR = 'darkcyan'
-STL_FALLBACK = HERE.parent / 'release_v1' / 'stand_quick' / '10_stand.stl'  # mm, base z=0, front lip y=0
-# Case-part bounds (mm, case.py frame): the lowest edge when leaning is the front part's back-bottom edge
-# (y=-118.7, z=-6.6), x centre 117.8.
-CASE_BACK_BOTTOM = (117.8, -118.7, -6.6)
-LEAN_DEG = 60.0          # case leans back from horizontal
-LEDGE_Y, LEDGE_Z = 24.0, 3.0   # where that edge rests on the stand ledge (y 3-27, z 3)
-STAND_X_CENTRE = 25.0
 BUILDER_NAMES = ['stand', 'build_stand', 'make_stand', 'create_stand', 'stand_part', 'display_stand',
                  'build_display_stand', 'make_display_stand']
 
@@ -161,29 +151,7 @@ def sig(paths):
 
 
 def stand_files():
-    return [STAND, STL_FALLBACK] + sorted(HERE.parent.glob('stand_topo.*'))
-
-
-def build_stl_stand_glb():
-    """Fallback: convert the released STL (mm) to stand.glb in the same units as case.glb (m, as
-    build123d exports) and return the seated pose of the case as a row-major 4x4 (same units)."""
-    import numpy as np, trimesh
-    mesh = trimesh.load(str(STL_FALLBACK), force='mesh')
-    mesh.apply_scale(0.001)
-    mesh.visual = trimesh.visual.TextureVisuals(material=trimesh.visual.material.PBRMaterial(
-        baseColorFactor=[0, 139, 139, 255], metallicFactor=0.0, roughnessFactor=0.8))
-    mesh.metadata['name'] = 'stand'
-    atomic(HERE / 'stand.glb', lambda t: t.write_bytes(trimesh.Scene({'stand': mesh}).export(file_type='glb')))
-    a = np.radians(LEAN_DEG)
-    rx = np.array([[1, 0, 0], [0, np.cos(a), -np.sin(a)], [0, np.sin(a), np.cos(a)]])  # y->up-and-back
-    to_raw = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]])  # loaded case scene (glTF Y-up root) -> case.py frame
-    r = rx @ to_raw
-    t = np.array([STAND_X_CENTRE, LEDGE_Y, LEDGE_Z]) - rx @ np.array(CASE_BACK_BOTTOM)
-    m = np.eye(4)
-    m[:3, :3] = r
-    m[:3, 3] = t * 0.001
-    return m.flatten().tolist()
-
+    return [STAND] + sorted(HERE.parent.glob('stand_topo.*'))
 
 
 def main():
@@ -226,15 +194,6 @@ def main():
                         raise
                     traceback.print_exc()
                     state['stand_error'] = f'{type(e).__name__}: {e}'  # keep last good stand.glb, if any
-            elif STL_FALLBACK.exists():
-                try:
-                    pose = build_stl_stand_glb()
-                    state.update(stand=True, stand_error=None, stand_version=time.time_ns(),
-                                 stand_fn='stl fallback', pose_name='stl_seat', seated_matrix=pose)
-                    print('stand: STL fallback', flush=True)
-                except Exception as e:
-                    traceback.print_exc()
-                    state['stand_error'] = f'{type(e).__name__}: {e}'
             else:
                 state.update(stand=False, stand_error=None, stand_fn=None, pose_name=None, seated_matrix=None)
             write_json(state)
