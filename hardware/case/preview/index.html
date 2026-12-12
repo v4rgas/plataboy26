@@ -1,0 +1,162 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Case preview</title>
+<style>
+html,body{margin:0;height:100%;background:#eef0f3;font:13px system-ui,sans-serif;color:#222;overflow:hidden}
+#ui{position:fixed;top:10px;left:10px;background:#fffc;padding:8px 12px;border-radius:6px;box-shadow:0 1px 4px #0003;max-height:90vh;overflow:auto}
+#ui label{display:block;white-space:nowrap}
+#ui h4{margin:8px 0 2px}
+#err{display:none;position:fixed;top:0;left:0;right:0;background:#c62828;color:#fff;padding:8px 14px;font-family:monospace;white-space:pre-wrap;z-index:5}
+#serr{display:none;position:fixed;bottom:0;left:0;right:0;background:#ef6c00;color:#fff;padding:8px 14px;font-family:monospace;white-space:pre-wrap;z-index:5;max-height:30vh;overflow:auto}
+.sw{display:inline-block;width:10px;height:10px;margin-right:5px;border:1px solid #0004}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<div id="err"></div>
+<div id="serr"></div>
+<div id="ui"><b>Parts</b><div id="parts"></div>
+<h4>View</h4>
+<label><input type="checkbox" id="explode"> Exploded view</label>
+<label id="seatedrow" style="display:none"><input type="checkbox" id="seated"> Console seated in stand</label>
+<label>Section x <input type="range" id="clip" min="0" max="1000" value="1000"> <span id="clipv">off</span></label>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+renderer.localClippingEnabled = true;
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xeef0f3);
+const camera = new THREE.PerspectiveCamera(40, innerWidth/innerHeight, 0.1, 5000);
+camera.up.set(0,0,1);
+camera.position.set(150,-250,200);
+const controls = new OrbitControls(camera, renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x8890a0, 1.1));
+const dl = new THREE.DirectionalLight(0xffffff, 1.8); dl.position.set(100,-150,300); scene.add(dl);
+const dl2 = new THREE.DirectionalLight(0xffffff, 0.8); dl2.position.set(-200,100,-100); scene.add(dl2);
+
+const plane = new THREE.Plane(new THREE.Vector3(-1,0,0), 1e6);
+let stand = null, standBox = null, caseBox = null, seatedM = null, standVersion = null;
+let model = null, bbox = null, first = true, version = null;
+const hidden = new Set(JSON.parse(localStorage.hidden || '[]'));
+const baseZ = new Map();
+const parts = new Map(); // name -> Object3D
+const ZOFF = {board:-25, tray:-12, door:-30, front:25, dpad:40, btn_a:40, btn_b:40, slider:15};
+
+function nameOf(o){ // top-level named node under the model
+  return o.name;
+}
+function collect(root){
+  parts.clear();
+  const names = new Set(Object.keys(ZOFF));
+  root.traverse(o => { if (names.has(o.name) && !parts.has(o.name)) parts.set(o.name, o); });
+  if (!parts.size) root.children.forEach(c => parts.set(c.name || ('part'+parts.size), c));
+}
+function load(){
+  new GLTFLoader().load('case.glb?v=' + version, g => {
+    if (model) scene.remove(model);
+    model = g.scene; model.quaternion.identity(); model.updateMatrixWorld(true);
+    // glTF is Y-up; build123d exports raw coords, so undo any root rotation to keep Z up
+    model.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); o.material.clippingPlanes = [plane]; o.material.side = THREE.DoubleSide; } });
+    scene.add(model);
+    collect(model);
+    parts.forEach(o => baseZ.set(o.name, o.position.z));
+    bbox = new THREE.Box3().setFromObject(model); caseBox = bbox.clone();
+    if (first) {
+      first = false;
+      const c = bbox.getCenter(new THREE.Vector3()), s = bbox.getSize(new THREE.Vector3()).length();
+      controls.target.copy(c);
+      camera.position.copy(c).add(new THREE.Vector3(0.5,-0.9,0.7).multiplyScalar(s*1.1));
+      controls.update();
+      const clip = document.getElementById('clip');
+      clip.dataset.min = bbox.min.x; clip.dataset.max = bbox.max.x;
+    }
+    buildUI(); apply();
+  });
+}
+function loadStand(){
+  new GLTFLoader().load('stand.glb?v=' + standVersion, g => {
+    if (stand) scene.remove(stand);
+    stand = g.scene; stand.name = 'stand'; stand.updateMatrixWorld(true);
+    stand.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); o.material.clippingPlanes = [plane]; o.material.side = THREE.DoubleSide; } });
+    standBox = new THREE.Box3().setFromObject(stand);
+    scene.add(stand);
+    if (model) buildUI();
+    apply();
+  });
+}
+function layout(){
+  const seated = document.getElementById('seated').checked && seatedM;
+  if (model) {
+    model.matrixAutoUpdate = true;
+    if (seated) new THREE.Matrix4().fromArray(seatedM).transpose().decompose(model.position, model.quaternion, model.scale);
+    else { model.position.set(0,0,0); model.quaternion.identity(); }
+  }
+  if (stand) {
+    stand.visible = !hidden.has('stand');
+    stand.position.set(0,0,0);
+    // no seating pose (or toggle off): put the stand beside the case, to its +X side
+    if (!seated && caseBox && standBox) stand.position.x = caseBox.max.x - standBox.min.x + 0.02;
+  }
+}
+function buildUI(){
+  const box = document.getElementById('parts'); box.innerHTML = '';
+  parts.forEach((o, name) => {
+    const l = document.createElement('label');
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !hidden.has(name);
+    cb.onchange = () => { cb.checked ? hidden.delete(name) : hidden.add(name); localStorage.hidden = JSON.stringify([...hidden]); apply(); };
+    let col = '#999'; o.traverse(m => { if (m.isMesh && m.material.color) col = '#' + m.material.color.getHexString(); });
+    const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = col;
+    l.append(cb, sw, name); box.appendChild(l);
+  });
+  if (stand) {
+    const l = document.createElement('label'), cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !hidden.has('stand');
+    cb.onchange = () => { cb.checked ? hidden.delete('stand') : hidden.add('stand'); localStorage.hidden = JSON.stringify([...hidden]); apply(); };
+    const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = 'darkcyan';
+    l.append(cb, sw, 'stand'); box.appendChild(l);
+  }
+}
+function apply(){
+  layout();
+  const ex = document.getElementById('explode').checked;
+  parts.forEach((o, name) => {
+    o.visible = !hidden.has(name);
+    o.position.z = (baseZ.get(name) || 0) + (ex ? (ZOFF[name] || 0) : 0);
+  });
+  const s = +document.getElementById('clip').value, v = document.getElementById('clipv');
+  if (bbox && s < 1000) {
+    const x = bbox.min.x + (bbox.max.x - bbox.min.x) * s / 1000;
+    plane.constant = x; v.textContent = 'x = ' + x.toFixed(1);
+  } else { plane.constant = 1e6; v.textContent = 'off'; }
+}
+document.getElementById('explode').onchange = apply;
+document.getElementById('clip').oninput = apply;
+document.getElementById('seated').onchange = apply;
+
+async function poll(){
+  try {
+    const j = await (await fetch('version.json', {cache:'no-store'})).json();
+    const err = document.getElementById('err');
+    if (j.ok === false) { err.style.display = 'block'; err.textContent = 'Build error: ' + j.error; }
+    else {
+      err.style.display = 'none';
+      if (j.version !== version) { version = j.version; load(); }
+      const se = document.getElementById('serr');
+      if (j.stand_error) { se.style.display = 'block'; se.textContent = 'Stand error: ' + j.stand_error; } else se.style.display = 'none';
+      seatedM = j.seated_matrix || null;
+      document.getElementById('seatedrow').style.display = seatedM ? 'block' : 'none';
+      if (!seatedM) document.getElementById('seated').checked = false;
+      if (j.stand && j.stand_version !== standVersion) { standVersion = j.stand_version; loadStand(); }
+      else if (!j.stand && stand) { scene.remove(stand); stand = null; buildUI(); }
+    }
+  } catch (e) {}
+  setTimeout(poll, 1500);
+}
+poll();
+addEventListener('resize', () => { camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+</script></body></html>
